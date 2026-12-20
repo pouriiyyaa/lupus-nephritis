@@ -442,14 +442,17 @@ def plot_gse232381_summary(
 # Main CLI Entry Point
 # ---------------------------------------------------------------------------
 def main() -> None:
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    default_input = os.path.join(script_dir, "Final_RNAseq_Comparison_GSE232381.csv")
+
     parser = argparse.ArgumentParser(
         description="Analyze GSE232381 (GPL24676) PBMC bulk RNA-seq target genes and audit EBSeq PPEE/PPDE."
     )
     parser.add_argument("--input", default=None, help="Local path to Final_RNAseq_Comparison_GSE232381.csv or supplementary file.")
     parser.add_argument("--sheet", default=None, help="Optional Excel worksheet name.")
     parser.add_argument("--download", action="store_true", help="Attempt to download supplementary table from NCBI GEO FTP.")
-    parser.add_argument("--cache-dir", default="data/gse232381", help="Cache directory for --download.")
-    parser.add_argument("--outdir", default="results/step04_gse232381", help="Output directory.")
+    parser.add_argument("--cache-dir", default=os.path.join(script_dir, "data", "gse232381"), help="Cache directory for --download.")
+    parser.add_argument("--outdir", default=os.path.join(script_dir, "results", "step04_gse232381"), help="Output directory.")
     args = parser.parse_args()
 
     os.makedirs(args.outdir, exist_ok=True)
@@ -458,6 +461,8 @@ def main() -> None:
         in_path = args.input
     elif args.download:
         in_path = download_gse232381_suppl(args.cache_dir)
+    elif os.path.exists(default_input):
+        in_path = default_input
     else:
         print("[ERROR] Provide either --input <path/to/GSE232381_table.csv> or --download.", file=sys.stderr)
         sys.exit(1)
