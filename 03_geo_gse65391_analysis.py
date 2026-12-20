@@ -74,11 +74,25 @@ AUDIT_GENES: Dict[str, List[str]] = {
 # ---------------------------------------------------------------------------
 # Download & Parsing Utilities
 # ---------------------------------------------------------------------------
+def _is_valid_gzip(path: str) -> bool:
+    """Return True if path is a complete, readable gzip file."""
+    try:
+        with gzip.open(path, "rb") as fh:
+            while fh.read(1024 * 1024):
+                pass
+        return True
+    except (OSError, EOFError, gzip.BadGzipFile):
+        return False
+
+
 def download_file(dest_path: str, url: str = GSE65391_URL, timeout: int = 180) -> str:
-    """Download GSE65391 series matrix from NCBI GEO FTP with local caching."""
+    """Download GSE65391 series matrix from NCBI GEO FTP with integrity-checked caching."""
     if os.path.exists(dest_path) and os.path.getsize(dest_path) > 0:
-        print(f"[INFO] Using cached file: {dest_path}")
-        return dest_path
+        if not dest_path.lower().endswith(".gz") or _is_valid_gzip(dest_path):
+            print(f"[INFO] Using cached file: {dest_path}")
+            return dest_path
+        print(f"[WARN] Cached file is corrupted or truncated; re-downloading: {dest_path}", file=sys.stderr)
+        os.remove(dest_path)
 
     try:
         import requests
@@ -88,13 +102,19 @@ def download_file(dest_path: str, url: str = GSE65391_URL, timeout: int = 180) -
         ) from exc
 
     os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
+    tmp_path = f"{dest_path}.part"
     print(f"[INFO] Downloading {url} ...")
     with requests.get(url, stream=True, timeout=timeout) as resp:
         resp.raise_for_status()
-        with open(dest_path, "wb") as fh:
+        with open(tmp_path, "wb") as fh:
             for chunk in resp.iter_content(chunk_size=1024 * 512):
                 if chunk:
                     fh.write(chunk)
+    if tmp_path.lower().endswith(".gz") or dest_path.lower().endswith(".gz"):
+        if not _is_valid_gzip(tmp_path):
+            os.remove(tmp_path)
+            raise EOFError("Downloaded file is corrupted or incomplete (invalid gzip stream).")
+    os.replace(tmp_path, dest_path)
     print(f"[INFO] Download completed: {dest_path} ({os.path.getsize(dest_path):,} bytes)")
     return dest_path
 
@@ -525,14 +545,23 @@ def plot_gse65391_panels(
 # Main CLI Entry Point
 # ---------------------------------------------------------------------------
 def main() -> None:
+    script_dir = os.path.dirname(os.path.abspath(__file__))
     parser = argparse.ArgumentParser(
         description="Analyze GSE65391 (GPL10558) LN vs. Non-renal SLE with longitudinal sensitivity checks."
     )
     parser.add_argument("--input", default=None, help="Local path to GSE65391_series_matrix.txt[.gz].")
     parser.add_argument("--gpl", default=None, help="Optional local path to GPL10558 annotation table.")
     parser.add_argument("--download", action="store_true", help="Auto-download GSE65391 from NCBI GEO FTP.")
-    parser.add_argument("--cache-path", default="data/GSE65391_series_matrix.txt.gz", help="Cache path for --download.")
-    parser.add_argument("--outdir", default="results/step03_gse65391", help="Output directory.")
+    parser.add_argument(
+        "--cache-path",
+        default=os.path.join(script_dir, "data", "GSE65391_series_matrix.txt.gz"),
+        help="Cache path for --download.",
+    )
+    parser.add_argument(
+        "--outdir",
+        default=os.path.join(script_dir, "results", "step03_gse65391"),
+        help="Output directory.",
+    )
     args = parser.parse_args()
 
     os.makedirs(args.outdir, exist_ok=True)
@@ -542,7 +571,14 @@ def main() -> None:
     elif args.download:
         matrix_path = download_file(args.cache_path)
     elif os.path.exists(args.cache_path):
-        matrix_path = args.cache_path
+        if args.cache_path.lower().endswith(".gz") and not _is_valid_gzip(args.cache_path):
+            print(
+                f"[WARN] Cached file appears truncated/corrupted; re-downloading: {args.cache_path}",
+                file=sys.stderr,
+            )
+            matrix_path = download_file(args.cache_path)
+        else:
+            matrix_path = args.cache_path
     else:
         print("[ERROR] Provide either --input <GSE65391_series_matrix.txt.gz> or --download.", file=sys.stderr)
         sys.exit(1)
