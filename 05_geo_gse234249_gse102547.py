@@ -58,12 +58,10 @@ GSE102547_MATRIX_URL = (
     "GSE102547_series_matrix.txt.gz"
 )
 GPL26963_SOFT_URL = (
-    "https://ftp.ncbi.nlm.nih.gov/geo/platforms/GPL26nnn/GPL26963/annot/"
-    "GPL26963.annot.gz"
+    "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GPL26963&targ=self&form=text&view=data"
 )
 GPL21572_SOFT_URL = (
-    "https://ftp.ncbi.nlm.nih.gov/geo/platforms/GPL21nnn/GPL21572/annot/"
-    "GPL21572.annot.gz"
+    "https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GPL21572&targ=self&form=text&view=data"
 )
 
 TARGET_QUERIES: List[Tuple[str, List[str]]] = [
@@ -77,11 +75,25 @@ TARGET_QUERIES: List[Tuple[str, List[str]]] = [
 # ---------------------------------------------------------------------------
 # Generic I/O & Statistical Helpers
 # ---------------------------------------------------------------------------
+def _is_valid_gzip(path: str) -> bool:
+    """Return True if path is a complete, readable gzip file."""
+    try:
+        with gzip.open(path, "rb") as fh:
+            while fh.read(1024 * 1024):
+                pass
+        return True
+    except (OSError, EOFError, gzip.BadGzipFile):
+        return False
+
+
 def download_file(url: str, dest_path: str, timeout: int = 180) -> str:
-    """Download a file from NCBI GEO FTP with local caching."""
+    """Download a file from NCBI GEO with integrity-checked local caching."""
     if os.path.exists(dest_path) and os.path.getsize(dest_path) > 0:
-        print(f"[INFO] Using cached file: {dest_path}")
-        return dest_path
+        if not dest_path.lower().endswith(".gz") or _is_valid_gzip(dest_path):
+            print(f"[INFO] Using cached file: {dest_path}")
+            return dest_path
+        print(f"[WARN] Cached file is corrupted or truncated; re-downloading: {dest_path}", file=sys.stderr)
+        os.remove(dest_path)
     try:
         import requests
     except ImportError as exc:
@@ -90,13 +102,18 @@ def download_file(url: str, dest_path: str, timeout: int = 180) -> str:
         ) from exc
 
     os.makedirs(os.path.dirname(os.path.abspath(dest_path)), exist_ok=True)
+    tmp_path = f"{dest_path}.part"
     print(f"[INFO] Downloading {url} ...")
     with requests.get(url, stream=True, timeout=timeout) as resp:
         resp.raise_for_status()
-        with open(dest_path, "wb") as fh:
+        with open(tmp_path, "wb") as fh:
             for chunk in resp.iter_content(chunk_size=1024 * 512):
                 if chunk:
                     fh.write(chunk)
+    if dest_path.lower().endswith(".gz") and not _is_valid_gzip(tmp_path):
+        os.remove(tmp_path)
+        raise EOFError(f"Downloaded file is corrupted or incomplete (invalid gzip stream): {dest_path}")
+    os.replace(tmp_path, dest_path)
     print(f"[INFO] Downloaded: {dest_path} ({os.path.getsize(dest_path):,} bytes)")
     return dest_path
 
@@ -162,12 +179,30 @@ def parse_series_matrix(filepath: str) -> Tuple[pd.DataFrame, pd.DataFrame]:
 
 
 def load_platform_table(filepath: str) -> pd.DataFrame:
-    """Load GEO GPL annotation table (.annot.gz, .txt, .tsv, .csv)."""
+    """Load GEO GPL annotation table (.annot.gz, SOFT text, .txt, .tsv, .csv)."""
     lower = filepath.lower()
     if lower.endswith((".csv", ".csv.gz")):
         df = pd.read_csv(filepath, comment="#", low_memory=False, dtype=str)
     else:
-        df = pd.read_csv(filepath, sep="\t", comment="#", low_memory=False, dtype=str)
+        skiprows = 0
+        with _open_text(filepath) as fh:
+            for idx, line in enumerate(fh):
+                if line.startswith("!platform_table_begin"):
+                    skiprows = idx + 1
+                    break
+        df = pd.read_csv(
+            filepath,
+            sep="\t",
+            skiprows=skiprows,
+            comment="!",
+            low_memory=False,
+            dtype=str,
+            on_bad_lines="skip",
+        )
+        # Drop any comment/metadata rows if no !platform_table_begin header existed
+        if skiprows == 0 and len(df.columns) > 0:
+            first_col = df.columns[0]
+            df = df[~df[first_col].astype(str).str.startswith(("#", "^"))]
     df.columns = [str(c).strip().strip('"') for c in df.columns]
     return df
 
@@ -389,6 +424,7 @@ def audit_gse102547_platform(gpl_df: pd.DataFrame) -> pd.DataFrame:
 # Main CLI Entry Point
 # ---------------------------------------------------------------------------
 def main() -> None:
+    script_dir = os.path.dirname(os.path.abspath(__file__))
     parser = argparse.ArgumentParser(
         description="Analyze GSE234249 (GPL26963) whole blood and audit GSE102547 (GPL21572) plasma platform."
     )
@@ -396,8 +432,8 @@ def main() -> None:
     parser.add_argument("--gse234249-gpl", default=None, help="Local path to GPL26963 annotation table.")
     parser.add_argument("--gse102547-gpl", default=None, help="Local path to GPL21572 annotation table.")
     parser.add_argument("--download", action="store_true", help="Auto-download GEO files if local paths are omitted.")
-    parser.add_argument("--cache-dir", default="data/step05", help="Local cache directory for --download.")
-    parser.add_argument("--outdir", default="results/step05_gse234249_gse102547", help="Output directory.")
+    parser.add_argument("--cache-dir", default=os.path.join(script_dir, "data", "step05"), help="Local cache directory for --download.")
+    parser.add_argument("--outdir", default=os.path.join(script_dir, "results", "step05_gse234249_gse102547"), help="Output directory.")
     args = parser.parse_args()
 
     os.makedirs(args.outdir, exist_ok=True)
@@ -406,13 +442,16 @@ def main() -> None:
     g249 = args.gse234249_gpl
     g102 = args.gse102547_gpl
 
-    if args.download:
-        if m249 is None:
-            m249 = download_file(GSE234249_MATRIX_URL, os.path.join(args.cache_dir, "GSE234249_series_matrix.txt.gz"))
-        if g249 is None:
-            g249 = download_file(GPL26963_SOFT_URL, os.path.join(args.cache_dir, "GPL26963.annot.gz"))
-        if g102 is None:
-            g102 = download_file(GPL21572_SOFT_URL, os.path.join(args.cache_dir, "GPL21572.annot.gz"))
+    default_m249 = os.path.join(args.cache_dir, "GSE234249_series_matrix.txt.gz")
+    default_g249 = os.path.join(args.cache_dir, "GPL26963_platform.txt")
+    default_g102 = os.path.join(args.cache_dir, "GPL21572_platform.txt")
+
+    if m249 is None:
+        m249 = default_m249 if os.path.exists(default_m249) else download_file(GSE234249_MATRIX_URL, default_m249)
+    if g249 is None:
+        g249 = default_g249 if os.path.exists(default_g249) else download_file(GPL26963_SOFT_URL, default_g249)
+    if g102 is None:
+        g102 = default_g102 if os.path.exists(default_g102) else download_file(GPL21572_SOFT_URL, default_g102)
 
     # Part A
     if m249 and g249:
