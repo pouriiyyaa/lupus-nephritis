@@ -1,0 +1,12 @@
+# Compatible version bounds for Python 3.11+ reproducible execution.
+# After verifying your local run, capture exact installed versions for Zenodo archiving using:
+#   python -m pip freeze | Set-Content -Encoding utf8 requirements-lock.txt
+numpy>=1.26.4,<3.0.0
+pandas>=2.2.2,<3.0.0
+scipy>=1.13.0,<2.0.0
+statsmodels>=0.14.2,<1.0.0
+scikit-learn>=1.5.0,<2.0.0
+openpyxl>=3.1.2,<4.0.0
+matplotlib>=3.9.0,<4.0.0
+seaborn>=0.13.2,<1.0.0
+requests>=2.31.0,<3.0.0
