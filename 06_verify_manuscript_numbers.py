@@ -184,7 +184,9 @@ def extract_first_float(val: object) -> Optional[float]:
 def extract_iqr_triplet(val: object) -> Tuple[Optional[float], Optional[float], Optional[float]]:
     if val is None:
         return (None, None, None)
-    nums = re.findall(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?", str(val).replace(",", ""))
+    s = str(val).replace(",", "")
+    # Avoid treating hyphen range separators (e.g. "0.13-0.26") as negative signs
+    nums = re.findall(r"(?<![0-9.eE])[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?", s)
     if len(nums) >= 3:
         return (float(nums[0]), float(nums[1]), float(nums[2]))
     return (float(nums[0]) if nums else None, None, None)
@@ -198,6 +200,10 @@ def locate_file(candidates: Sequence[str], search_dirs: Sequence[Path]) -> Optio
             candidate = directory / name
             if candidate.is_file():
                 return candidate
+        for name in candidates:
+            for match in sorted(directory.rglob(name)):
+                if match.is_file():
+                    return match
     return None
 
 
@@ -570,6 +576,7 @@ def verify_step04_gse232381(records: List[CheckRecord], search_dirs: Sequence[Pa
     sec = "04_GSE232381"
     f_rna = locate_file(
         [
+            "out_gse232381_target_summary.csv",
             "out_gse232381_summary.csv",
             "out_gse232381_targets.csv",
             "out_gse232381_rnaseq.csv",
@@ -719,22 +726,24 @@ def print_summary(records: Sequence[CheckRecord]) -> Tuple[int, int, int]:
 
 
 def parse_args(argv: Optional[Iterable[str]] = None) -> argparse.Namespace:
+    script_dir = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(
         description="Verify generated CSV outputs (Steps 01-05) against manuscript benchmarks."
     )
-    parser.add_argument("--results-dir", type=Path, default=Path("results"), help="Directory containing out_*.csv files (default: results)")
-    parser.add_argument("--data-dir", type=Path, default=Path("data"), help="Fallback directory for attached source CSVs (default: data)")
+    parser.add_argument("--results-dir", type=Path, default=script_dir / "results", help="Directory containing out_*.csv files (default: <script_dir>/results)")
+    parser.add_argument("--data-dir", type=Path, default=script_dir / "data", help="Fallback directory for attached source CSVs (default: <script_dir>/data)")
     parser.add_argument("--tol", type=float, default=0.005, help="Absolute discrepancy threshold above which [MISMATCH] is raised (default: 0.005)")
-    parser.add_argument("--output-csv", type=Path, default=Path("results/out_verification_report.csv"), help="Path to write full CSV audit report")
+    parser.add_argument("--output-csv", type=Path, default=script_dir / "results" / "out_verification_report.csv", help="Path to write full CSV audit report")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if any [MISSING] checks occur in addition to [MISMATCH]")
     return parser.parse_args(argv)
 
 
 def main(argv: Optional[Iterable[str]] = None) -> int:
+    script_dir = Path(__file__).resolve().parent
     args = parse_args(argv)
-    # Search order: explicit results dir -> repository root -> data dir
+    # Search order: explicit results dir -> parent results dir (e.g. workspace root) -> script dir -> data dir
     search_dirs: List[Path] = []
-    for d in (args.results_dir, Path("."), args.data_dir):
+    for d in (args.results_dir, script_dir.parent / "results", script_dir, Path("."), args.data_dir):
         if d.resolve() not in {p.resolve() for p in search_dirs}:
             search_dirs.append(d)
 
